@@ -68,7 +68,8 @@ The soundbar is added as one device with its model, model ID, serial number and 
 
 ## Behaviour
 
-- Available sound modes differ between models. If the soundbar refuses a sound mode, Home Assistant shows an error saying so and removes that mode from the list for good.
+- Available sound modes and inputs differ between models. If the soundbar refuses a sound mode or input, or says yes but stays on the old one, Home Assistant shows an error saying so and removes it from the list for good. This only happens while the soundbar is on, since a soundbar that is off may ignore everything.
+- Turning on is confirmed by reading the power state back. If the soundbar ignores the first request (this can happen after a long standby), the integration sends it once more and shows an error if the soundbar still doesn't turn on.
 - If the soundbar doesn't carry out a command, Home Assistant shows an error with the reason.
 - When the soundbar is off, the media player shows **off**, and volume, input and sound mode are empty until it's turned on.
 - If the soundbar doesn't answer, the entities keep their last state for two polls and become **unavailable** from the third.
@@ -79,6 +80,17 @@ The soundbar is added as one device with its model, model ID, serial number and 
 
 - Night mode, voice enhancement, bass boost and sound grouping aren't part of the soundbar's local API, so this integration can't control them.
 - The woofer level can be changed but not read.
+
+## Tested on HW-Q800H (2026, firmware SAT-MT8532DHWWC-0100-1042.1)
+
+Working:
+
+- Power, volume and mute
+- Inputs: eARC, ARC, HDMI 1, Optical, Bluetooth and Wi-Fi
+- Sound modes: Adaptive, Standard, Game and Surround
+- Woofer up and down
+
+HDMI 2, Movie, Clear voice, Music and DTS Virtual:X didn't take effect when tested. Movie and Clear voice were refused. HDMI 2, Music and DTS Virtual:X were accepted but didn't change anything (tested on the HDMI 1 input). Home Assistant hides all five automatically after the first time you try them.
 
 ## Troubleshooting
 

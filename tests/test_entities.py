@@ -181,3 +181,121 @@ async def test_changing_options_still_reloads(hass, entry, client):
     hass.config_entries.async_update_entry(entry, options={CONF_SCAN_INTERVAL: 5})
     await hass.async_block_till_done()
     assert client.get_info.await_count == calls_before + 1
+
+
+async def _select(hass, **data):
+    await hass.services.async_call(MP_DOMAIN, "select_source", {"entity_id": MP, **data}, blocking=True)
+
+
+async def test_ignored_source_is_hidden_and_reported(hass, entry, client):
+    from homeassistant.components.media_player import ATTR_INPUT_SOURCE_LIST
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.samsung_soundbar_ip.api import SoundbarIgnoredError
+
+    assert "HDMI 2" in hass.states.get(MP).attributes[ATTR_INPUT_SOURCE_LIST]
+    client.set_source.side_effect = SoundbarIgnoredError("inputSelectControl accepted HDMI_IN2 but stayed on E_ARC")
+    with pytest.raises(HomeAssistantError) as exc:
+        await _select(hass, **{ATTR_INPUT_SOURCE: "HDMI 2"})
+    assert exc.value.translation_key == "source_not_supported"
+    assert exc.value.translation_placeholders == {"source": "HDMI 2"}
+    sources = hass.states.get(MP).attributes[ATTR_INPUT_SOURCE_LIST]
+    assert "HDMI 2" not in sources
+    assert "HDMI 1" in sources
+    # Remembered in the entry, without reloading the integration
+    assert entry.data["unsupported_sources"] == ["HDMI_IN2"]
+    assert entry.state.name == "LOADED"
+    assert hass.states.get(MP).state == STATE_ON
+    assert hass.states.get(MP).attributes[ATTR_INPUT_SOURCE] == "eARC"
+
+
+async def test_refused_source_is_hidden_too(hass, entry, client):
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.samsung_soundbar_ip.api import SoundbarRejectedError
+
+    client.set_source.side_effect = SoundbarRejectedError("inputSelectControl rejected")
+    with pytest.raises(HomeAssistantError):
+        await _select(hass, **{ATTR_INPUT_SOURCE: "HDMI 2"})
+    assert entry.data["unsupported_sources"] == ["HDMI_IN2"]
+
+
+async def test_hidden_sources_survive_a_reload(hass, entry):
+    from homeassistant.components.media_player import ATTR_INPUT_SOURCE_LIST
+
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "unsupported_sources": ["HDMI_IN2"]})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert "HDMI 2" not in hass.states.get(MP).attributes[ATTR_INPUT_SOURCE_LIST]
+
+
+async def test_ignored_source_while_off_is_reported_but_not_remembered(hass, entry, client):
+    from homeassistant.components.media_player import ATTR_INPUT_SOURCE_LIST
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.samsung_soundbar_ip.api import SoundbarIgnoredError
+
+    client.get_state.return_value = SoundbarState(power=False)
+    await _poll(hass)
+    assert hass.states.get(MP).state == STATE_OFF
+    client.set_source.side_effect = SoundbarIgnoredError("inputSelectControl accepted HDMI_IN2 but stayed on E_ARC")
+    with pytest.raises(HomeAssistantError) as exc:
+        await _select(hass, **{ATTR_INPUT_SOURCE: "HDMI 2"})
+    assert exc.value.translation_key == "not_while_off"
+    assert exc.value.translation_placeholders == {"setting": "HDMI 2"}
+    assert "unsupported_sources" not in entry.data
+    assert "HDMI 2" in hass.states.get(MP).attributes[ATTR_INPUT_SOURCE_LIST]
+
+
+async def test_ignored_sound_mode_while_off_is_reported_but_not_remembered(hass, entry, client):
+    from homeassistant.components.media_player import ATTR_SOUND_MODE_LIST
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.samsung_soundbar_ip.api import SoundbarIgnoredError
+
+    client.get_state.return_value = SoundbarState(power=False)
+    await _poll(hass)
+    client.set_sound_mode.side_effect = SoundbarIgnoredError("soundModeControl accepted MUSIC but stayed on ADAPTIVE")
+    with pytest.raises(HomeAssistantError) as exc:
+        await hass.services.async_call(
+            MP_DOMAIN, "select_sound_mode", {"entity_id": MP, ATTR_SOUND_MODE: "Music"}, blocking=True
+        )
+    assert exc.value.translation_key == "not_while_off"
+    assert exc.value.translation_placeholders == {"setting": "Music"}
+    assert "unsupported_sound_modes" not in entry.data
+    assert "Music" in hass.states.get(MP).attributes[ATTR_SOUND_MODE_LIST]
+
+
+async def test_ignored_sound_mode_is_hidden_after_first_try(hass, entry, client):
+    from homeassistant.components.media_player import ATTR_SOUND_MODE_LIST
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.samsung_soundbar_ip.api import SoundbarIgnoredError
+
+    client.set_sound_mode.side_effect = SoundbarIgnoredError("soundModeControl accepted MUSIC but stayed on ADAPTIVE")
+    with pytest.raises(HomeAssistantError) as exc:
+        await hass.services.async_call(
+            MP_DOMAIN, "select_sound_mode", {"entity_id": MP, ATTR_SOUND_MODE: "Music"}, blocking=True
+        )
+    assert exc.value.translation_key == "sound_mode_not_supported"
+    modes = hass.states.get(MP).attributes[ATTR_SOUND_MODE_LIST]
+    assert "Music" not in modes
+    assert "Game" in modes
+    assert entry.data["unsupported_sound_modes"] == ["MUSIC"]
+    assert hass.states.get(MP).attributes[ATTR_SOUND_MODE] == "Adaptive"
+
+
+async def test_diagnostics_include_hidden_sources_and_sound_modes(hass, entry):
+    from custom_components.samsung_soundbar_ip.diagnostics import async_get_config_entry_diagnostics
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["unsupported_sources"] == []
+    assert diag["unsupported_sound_modes"] == []
+
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, "unsupported_sources": ["HDMI_IN2"], "unsupported_sound_modes": ["MOVIE", "MUSIC"]},
+    )
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["unsupported_sources"] == ["HDMI_IN2"]
+    assert diag["unsupported_sound_modes"] == ["MOVIE", "MUSIC"]

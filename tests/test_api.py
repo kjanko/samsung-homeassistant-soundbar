@@ -5,6 +5,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "samsung_soundbar_ip"))
 
@@ -13,6 +14,7 @@ from api import (  # noqa: E402
     SoundbarApiError,
     SoundbarClient,
     SoundbarConnectionError,
+    SoundbarIgnoredError,
     SoundbarRejectedError,
     parse_upnp_description,
 )
@@ -32,7 +34,17 @@ UPNP_XML = """<?xml version="1.0"?>
 class FakeSoundbar:
     """Mimics the JSON-RPC API of a HW-Q990D."""
 
-    def __init__(self, *, volume_control=True, mute_control=True, power=True):
+    def __init__(
+        self,
+        *,
+        volume_control=True,
+        mute_control=True,
+        power=True,
+        ignored_sources=(),
+        refused_sound_modes=(),
+        ignored_sound_modes=(),
+        ignore_power_on=0,
+    ):
         self.volume = 10
         self.muted = False
         self.power = power
@@ -40,6 +52,13 @@ class FakeSoundbar:
         self.sound_mode = "ADAPTIVE"
         self.volume_control = volume_control
         self.mute_control = mute_control
+        # Like a HW-Q800H: some inputs/modes are accepted but silently ignored, some are refused,
+        # and the first powerOn requests after a long standby can be accepted but ignored
+        self.ignored_sources = set(ignored_sources)
+        self.refused_sound_modes = set(refused_sound_modes)
+        self.ignored_sound_modes = set(ignored_sound_modes)
+        self.ignore_power_on = ignore_power_on
+        self.power_commands: list[str] = []
         self.tokens: set[str] = set()
         self.token_counter = 0
         self.calls: list[str] = []
@@ -77,6 +96,10 @@ class FakeSoundbar:
 
         if method == "powerControl":
             if "power" in value:
+                self.power_commands.append(value["power"])
+                if value["power"] == "powerOn" and self.ignore_power_on > 0:
+                    self.ignore_power_on -= 1
+                    return ok
                 self.power = value["power"] == "powerOn"
                 return ok
             return result(power="powerOn" if self.power else "powerOff")
@@ -107,12 +130,16 @@ class FakeSoundbar:
             return ok
         if method == "inputSelectControl":
             if "inputSource" in value:
-                self.source = value["inputSource"]
+                if value["inputSource"] not in self.ignored_sources:
+                    self.source = value["inputSource"]
                 return ok
             return result(inputSource=self.source)
         if method == "soundModeControl":
             if "soundMode" in value:
-                self.sound_mode = value["soundMode"]
+                if value["soundMode"] in self.refused_sound_modes:
+                    return result(success=False)
+                if value["soundMode"] not in self.ignored_sound_modes:
+                    self.sound_mode = value["soundMode"]
                 return ok
             return result(soundMode=self.sound_mode)
         if method == "getCodec":
@@ -179,10 +206,12 @@ class _Pending:
 
 class ClientTestCase(unittest.IsolatedAsyncioTestCase):
     fake_kwargs: dict = {}
+    # Tiny waits keep the suite fast
+    client_kwargs: ClassVar[dict] = {"confirm_interval": 0.001, "power_on_timeout": 0.02, "readback_timeout": 0.02}
 
     async def asyncSetUp(self):
         self.fake = FakeSoundbar(**self.fake_kwargs)
-        self.client = SoundbarClient("192.0.2.1", FakeSession(self.fake))
+        self.client = SoundbarClient("192.0.2.1", FakeSession(self.fake), **self.client_kwargs)
 
 
 class TestTokens(ClientTestCase):
@@ -292,6 +321,115 @@ class TestMuteFallback(ClientTestCase):
         self.assertTrue(self.fake.muted)
         await self.client.set_muted(True)
         self.assertTrue(self.fake.muted)
+
+
+class TestPowerOn(ClientTestCase):
+    fake_kwargs: ClassVar[dict] = {"power": False}
+
+    async def test_power_on_is_sent_once_when_it_works(self):
+        await self.client.set_power(True)
+        self.assertTrue(self.fake.power)
+        self.assertEqual(self.fake.power_commands, ["powerOn"])
+
+    async def test_ignored_power_on_is_retried_once(self):
+        self.fake.ignore_power_on = 1
+        await self.client.set_power(True)
+        self.assertTrue(self.fake.power)
+        self.assertEqual(self.fake.power_commands, ["powerOn", "powerOn"])
+
+    async def test_power_on_that_stays_ignored_raises(self):
+        self.fake.ignore_power_on = 2
+        with self.assertRaises(SoundbarApiError) as ctx:
+            await self.client.set_power(True)
+        self.assertEqual(str(ctx.exception), "192.0.2.1 did not turn on")
+        self.assertFalse(self.fake.power)
+        self.assertEqual(self.fake.power_commands, ["powerOn", "powerOn"])
+
+    async def test_power_on_that_is_already_on_does_not_resend(self):
+        # Confirmed by reading back, so a bar that is on after the first request isn't asked again
+        await self.client.set_power(True)
+        self.assertEqual(self.fake.calls.count("powerControl"), 2)  # one set, one read
+
+    async def test_power_off_is_unchanged(self):
+        self.fake.power = True
+        await self.client.set_power(False)
+        self.assertFalse(self.fake.power)
+        self.assertEqual(self.fake.power_commands, ["powerOff"])
+        self.assertEqual(self.fake.calls.count("powerControl"), 1)  # no read back
+
+    async def test_lock_is_not_held_while_waiting_for_power_on(self):
+        self.fake.ignore_power_on = 1
+        client = SoundbarClient(
+            "192.0.2.1",
+            FakeSession(self.fake),
+            confirm_interval=0.1,
+            power_on_timeout=0.3,
+        )
+        finished = []
+
+        async def power_on():
+            await client.set_power(True)
+            finished.append("power")
+
+        async def volume():
+            await client.get_volume()
+            finished.append("volume")
+
+        await asyncio.gather(power_on(), volume())
+        self.assertEqual(finished, ["volume", "power"])
+        self.assertEqual(self.fake.max_in_flight, 1)
+
+    async def test_requests_stay_serialized_while_confirming(self):
+        self.fake.ignore_power_on = 1
+        await asyncio.gather(self.client.set_power(True), *(self.client.get_state() for _ in range(3)))
+        self.assertEqual(self.fake.max_in_flight, 1)
+
+
+class TestSourceAndSoundMode(ClientTestCase):
+    fake_kwargs: ClassVar[dict] = {
+        "ignored_sources": ["HDMI_IN2"],
+        "refused_sound_modes": ["MOVIE"],
+        "ignored_sound_modes": ["MUSIC"],
+    }
+
+    async def test_set_source_ok_when_readback_matches(self):
+        await self.client.set_source("D_IN")
+        self.assertEqual(self.fake.source, "D_IN")
+        self.assertEqual(self.fake.calls.count("inputSelectControl"), 2)  # one set, one read
+
+    async def test_ignored_source_raises(self):
+        with self.assertRaises(SoundbarIgnoredError) as ctx:
+            await self.client.set_source("HDMI_IN2")
+        self.assertEqual(str(ctx.exception), "inputSelectControl accepted HDMI_IN2 but stayed on E_ARC")
+        self.assertEqual(self.fake.source, "E_ARC")
+
+    async def test_set_sound_mode_ok_when_readback_matches(self):
+        await self.client.set_sound_mode("GAME")
+        self.assertEqual(self.fake.sound_mode, "GAME")
+
+    async def test_ignored_sound_mode_raises(self):
+        with self.assertRaises(SoundbarIgnoredError) as ctx:
+            await self.client.set_sound_mode("MUSIC")
+        self.assertEqual(str(ctx.exception), "soundModeControl accepted MUSIC but stayed on ADAPTIVE")
+
+    async def test_refused_sound_mode_is_rejected_but_not_ignored(self):
+        with self.assertRaises(SoundbarRejectedError) as ctx:
+            await self.client.set_sound_mode("MOVIE")
+        self.assertNotIsInstance(ctx.exception, SoundbarIgnoredError)
+        # A refusal is not read back
+        self.assertEqual(self.fake.calls.count("soundModeControl"), 1)
+
+    async def test_ignored_is_a_kind_of_rejected(self):
+        self.assertTrue(issubclass(SoundbarIgnoredError, SoundbarRejectedError))
+
+    async def test_requests_stay_serialized_while_confirming(self):
+        await asyncio.gather(
+            self.client.set_source("BT"),
+            self.client.set_sound_mode("SURROUND"),
+            self.client.get_state(),
+        )
+        self.assertEqual(self.fake.max_in_flight, 1)
+        self.assertEqual((self.fake.source, self.fake.sound_mode), ("BT", "SURROUND"))
 
 
 class TestConnection(unittest.IsolatedAsyncioTestCase):
