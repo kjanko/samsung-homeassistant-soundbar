@@ -15,6 +15,7 @@ from .api import SoundbarClient, SoundbarError, SoundbarInfo, SoundbarState
 from .const import (
     CONF_SCAN_INTERVAL,
     CONF_UNSUPPORTED_SOUND_MODES,
+    CONF_UNSUPPORTED_SOURCES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     FAILURES_BEFORE_UNAVAILABLE,
@@ -66,13 +67,39 @@ class SoundbarCoordinator(DataUpdateCoordinator[SoundbarState]):
     def unsupported_sound_modes(self) -> set[str]:
         return set(self.config_entry.data.get(CONF_UNSUPPORTED_SOUND_MODES, []))
 
+    @property
+    def unsupported_sources(self) -> set[str]:
+        return set(self.config_entry.data.get(CONF_UNSUPPORTED_SOURCES, []))
+
     def mark_sound_mode_unsupported(self, code: str) -> None:
-        """Remember a sound mode the soundbar refused, so it's hidden from now on."""
+        """Remember a sound mode the soundbar refused, so it's hidden from now on.
+
+        Nothing is remembered while the soundbar is off: it may ignore everything then.
+        """
+        if not self.is_on:
+            return
         modes = self.unsupported_sound_modes | {code}
         self.hass.config_entries.async_update_entry(
             self.config_entry,
             data={**self.config_entry.data, CONF_UNSUPPORTED_SOUND_MODES: sorted(modes)},
         )
+
+    def mark_source_unsupported(self, code: str) -> None:
+        """Remember an input the soundbar refused or ignored, so it's hidden from now on.
+
+        Nothing is remembered while the soundbar is off: it may ignore everything then.
+        """
+        if not self.is_on:
+            return
+        sources = self.unsupported_sources | {code}
+        self.hass.config_entries.async_update_entry(
+            self.config_entry,
+            data={**self.config_entry.data, CONF_UNSUPPORTED_SOURCES: sorted(sources)},
+        )
+
+    @property
+    def is_on(self) -> bool:
+        return self.data is not None and self.data.power
 
     def apply(self, **changes: Any) -> None:
         """Publish the result of a command right away; the next poll confirms it."""

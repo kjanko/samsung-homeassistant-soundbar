@@ -46,11 +46,16 @@ class SoundbarMediaPlayer(SoundbarEntity, MediaPlayerEntity):
         | MediaPlayerEntityFeature.SELECT_SOURCE
         | MediaPlayerEntityFeature.SELECT_SOUND_MODE
     )
-    _attr_source_list = list(SOURCES.values())
     _attr_volume_step = 0.01
 
     def __init__(self, coordinator: SoundbarCoordinator) -> None:
         super().__init__(coordinator, None)
+
+    @property
+    def source_list(self) -> list[str]:
+        # Inputs vary by model; ones this soundbar refused or ignored are hidden
+        unsupported = self.coordinator.unsupported_sources
+        return [name for code, name in SOURCES.items() if code not in unsupported]
 
     @property
     def sound_mode_list(self) -> list[str]:
@@ -118,10 +123,31 @@ class SoundbarMediaPlayer(SoundbarEntity, MediaPlayerEntity):
         await self.coordinator.client.set_muted(mute)
         self.coordinator.apply(muted=mute)
 
+    @staticmethod
+    def _not_while_off(setting: str) -> HomeAssistantError:
+        # An off soundbar may ignore everything, so nothing is hidden or remembered
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="not_while_off",
+            translation_placeholders={"setting": setting},
+        )
+
     @soundbar_command
     async def async_select_source(self, source: str) -> None:
         code = _SOURCE_CODES.get(source, source)
-        await self.coordinator.client.set_source(code)
+        try:
+            await self.coordinator.client.set_source(code)
+        except SoundbarRejectedError as err:
+            # Includes SoundbarIgnoredError: accepted but the input didn't change
+            if not self.coordinator.is_on:
+                raise self._not_while_off(source) from err
+            self.coordinator.mark_source_unsupported(code)
+            self.async_write_ha_state()
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="source_not_supported",
+                translation_placeholders={"source": source},
+            ) from err
         self.coordinator.apply(source=code)
 
     @soundbar_command
@@ -130,6 +156,8 @@ class SoundbarMediaPlayer(SoundbarEntity, MediaPlayerEntity):
         try:
             await self.coordinator.client.set_sound_mode(code)
         except SoundbarRejectedError as err:
+            if not self.coordinator.is_on:
+                raise self._not_while_off(sound_mode) from err
             self.coordinator.mark_sound_mode_unsupported(code)
             self.async_write_ha_state()
             raise HomeAssistantError(

@@ -10,6 +10,14 @@ Behaviour observed on a HW-Q990D (firmware 2026):
   - "<x>Control" methods read a value when called without params and set it
     when called with one; a rejected value comes back as {"success": false}.
   - The server misbehaves with concurrent requests, so calls are serialized.
+
+Behaviour observed on a HW-Q800H (firmware SAT-MT8532DHWWC-0100-1042.1):
+  - After a long standby a powerOn can be accepted ({"success": true}) and
+    silently ignored; a second powerOn then works. Power-on is therefore
+    confirmed by reading the power state back, and retried once.
+  - An input or sound mode the model lacks can also come back as
+    {"success": true} while the value stays unchanged (e.g. HDMI_IN2, MUSIC),
+    so source and sound mode changes are confirmed by reading them back.
 """
 
 from __future__ import annotations
@@ -17,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 from xml.etree import ElementTree
@@ -57,6 +66,10 @@ class SoundbarApiError(SoundbarError):
 
 class SoundbarRejectedError(SoundbarApiError):
     """The soundbar refused a value ({"success": false}), e.g. a sound mode this model lacks."""
+
+
+class SoundbarIgnoredError(SoundbarRejectedError):
+    """The soundbar said success but the value did not change."""
 
 
 @dataclass
@@ -119,6 +132,9 @@ class SoundbarClient:
         upnp_port: int = UPNP_PORT,
         tizen_port: int = TIZEN_PORT,
         timeout: float = 5,
+        confirm_interval: float = 1.0,
+        power_on_timeout: float = 10.0,
+        readback_timeout: float = 5.0,
     ) -> None:
         self.host = host
         self._upnp_url = f"http://{host}:{upnp_port}{UPNP_DESCRIPTION_PATH}"
@@ -126,6 +142,10 @@ class SoundbarClient:
         self._session = session
         self._url = f"https://{host}:{port}/"
         self._timeout = aiohttp.ClientTimeout(total=timeout)
+        # How often, and for how long, a change is read back to confirm it took effect
+        self._confirm_interval = confirm_interval
+        self._power_on_timeout = power_on_timeout
+        self._readback_timeout = readback_timeout
         self._token: str | None = None
         self._lock = asyncio.Lock()
         # Flipped off the first time a model answers "Method not found"
@@ -258,8 +278,45 @@ class SoundbarClient:
         return device.get("firmwareVersion") or None
 
     # ------------------ commands ------------------
+    async def _confirm[T](self, read: Callable[[], Awaitable[T]], expected: T, timeout: float) -> T:
+        """Read a value, then every confirm interval, until it equals expected or the timeout passes.
+
+        Returns the last value read. A read that fails counts as "not yet": if none succeeds,
+        the last error is raised. The lock is only held inside each read, not while waiting.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        value: T | None = None
+        last_error: SoundbarError | None = None
+        while True:
+            try:
+                value = await read()
+            except SoundbarError as err:
+                last_error = err
+            else:
+                if value == expected:
+                    return value
+            if loop.time() >= deadline:
+                break
+            await asyncio.sleep(self._confirm_interval)
+        if value is None:
+            assert last_error is not None
+            raise last_error
+        return value
+
     async def set_power(self, on: bool) -> None:
-        await self._set("powerControl", power=POWER_ON if on else POWER_OFF)
+        if not on:
+            await self._set("powerControl", power=POWER_OFF)
+            return
+        # After a long standby a powerOn can be accepted but ignored: confirm it, and retry once
+        for _ in range(2):
+            await self._set("powerControl", power=POWER_ON)
+            try:
+                if await self._confirm(self.get_power, True, self._power_on_timeout):
+                    return
+            except SoundbarError as err:
+                _LOGGER.debug("Could not read the power state of %s: %r", self.host, err)
+        raise SoundbarApiError(f"{self.host} did not turn on")
 
     async def volume_up(self) -> None:
         await self._set("remoteKeyControl", remoteKey="VOL_UP")
@@ -303,10 +360,25 @@ class SoundbarClient:
             await self._set("remoteKeyControl", remoteKey="MUTE")
 
     async def set_source(self, source: str) -> None:
+        before = await self.get_source()
         await self._set("inputSelectControl", inputSource=source)
+        await self._verify("inputSelectControl", source, before, self.get_source)
 
     async def set_sound_mode(self, sound_mode: str) -> None:
+        before = await self.get_sound_mode()
         await self._set("soundModeControl", soundMode=sound_mode)
+        await self._verify("soundModeControl", sound_mode, before, self.get_sound_mode)
+
+    async def _verify(self, method: str, code: str, before: str, read: Callable[[], Awaitable[str]]) -> None:
+        """Raise SoundbarIgnoredError if the soundbar still reports the value from before the set.
+
+        Any other value is left alone: the change took effect, or something else changed it meanwhile.
+        """
+        if before == code:
+            return
+        current = await self._confirm(read, code, self._readback_timeout)
+        if current == before:
+            raise SoundbarIgnoredError(f"{method} accepted {code} but stayed on {current}")
 
     async def woofer_up(self) -> None:
         await self._set("remoteKeyControl", remoteKey="WOOFER_PLUS")
