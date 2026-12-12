@@ -345,10 +345,44 @@ class TestPowerOn(ClientTestCase):
         self.assertFalse(self.fake.power)
         self.assertEqual(self.fake.power_commands, ["powerOn", "powerOn"])
 
-    async def test_power_on_that_is_already_on_does_not_resend(self):
+    async def test_power_on_that_works_at_once_is_confirmed_by_one_read(self):
         # Confirmed by reading back, so a bar that is on after the first request isn't asked again
         await self.client.set_power(True)
         self.assertEqual(self.fake.calls.count("powerControl"), 2)  # one set, one read
+
+    async def test_power_on_that_is_confirmed_at_once_does_not_wait(self):
+        client = SoundbarClient("192.0.2.1", FakeSession(self.fake), confirm_interval=60, power_on_timeout=120)
+        await asyncio.wait_for(client.set_power(True), timeout=2)
+        self.assertTrue(self.fake.power)
+
+    async def test_read_errors_while_confirming_keep_polling(self):
+        failures = [aiohttp.ClientConnectionError("blip")] * 2
+        dispatch = self.fake.dispatch
+
+        def flaky(method, params):
+            if method == "powerControl" and "power" not in params and failures:
+                raise failures.pop()
+            return dispatch(method, params)
+
+        self.fake.dispatch = flaky
+        client = SoundbarClient("192.0.2.1", FakeSession(self.fake), confirm_interval=0.001, power_on_timeout=0.5)
+        await client.set_power(True)
+        self.assertTrue(self.fake.power)
+        self.assertEqual(self.fake.power_commands, ["powerOn"])
+
+    async def test_power_on_with_no_readable_state_is_resent_once_then_raises(self):
+        dispatch = self.fake.dispatch
+
+        def unreadable(method, params):
+            if method == "powerControl" and "power" not in params:
+                raise aiohttp.ClientConnectionError("blip")
+            return dispatch(method, params)
+
+        self.fake.dispatch = unreadable
+        with self.assertRaises(SoundbarApiError) as ctx:
+            await self.client.set_power(True)
+        self.assertEqual(str(ctx.exception), "192.0.2.1 did not turn on")
+        self.assertEqual(self.fake.power_commands, ["powerOn", "powerOn"])
 
     async def test_power_off_is_unchanged(self):
         self.fake.power = True
@@ -395,7 +429,7 @@ class TestSourceAndSoundMode(ClientTestCase):
     async def test_set_source_ok_when_readback_matches(self):
         await self.client.set_source("D_IN")
         self.assertEqual(self.fake.source, "D_IN")
-        self.assertEqual(self.fake.calls.count("inputSelectControl"), 2)  # one set, one read
+        self.assertEqual(self.fake.calls.count("inputSelectControl"), 3)  # one read before, one set, one read back
 
     async def test_ignored_source_raises(self):
         with self.assertRaises(SoundbarIgnoredError) as ctx:
@@ -416,8 +450,69 @@ class TestSourceAndSoundMode(ClientTestCase):
         with self.assertRaises(SoundbarRejectedError) as ctx:
             await self.client.set_sound_mode("MOVIE")
         self.assertNotIsInstance(ctx.exception, SoundbarIgnoredError)
-        # A refusal is not read back
-        self.assertEqual(self.fake.calls.count("soundModeControl"), 1)
+        # A refusal is not read back: one read before, one set
+        self.assertEqual(self.fake.calls.count("soundModeControl"), 2)
+
+    async def test_source_that_changed_to_something_else_is_not_ignored(self):
+        # E.g. the TV switched input while we waited: apply whatever the soundbar reports
+        dispatch = self.fake.dispatch
+
+        def tv_switches_input(method, params):
+            reply = dispatch(method, params)
+            if method == "inputSelectControl" and "inputSource" in params:
+                self.fake.source = "BT"
+            return reply
+
+        self.fake.dispatch = tv_switches_input
+        await self.client.set_source("HDMI_IN2")
+        self.assertEqual(self.fake.source, "BT")
+
+    async def test_sound_mode_that_changed_to_something_else_is_not_ignored(self):
+        dispatch = self.fake.dispatch
+
+        def other_change(method, params):
+            reply = dispatch(method, params)
+            if method == "soundModeControl" and "soundMode" in params:
+                self.fake.sound_mode = "GAME"
+            return reply
+
+        self.fake.dispatch = other_change
+        await self.client.set_sound_mode("MUSIC")
+        self.assertEqual(self.fake.sound_mode, "GAME")
+
+    async def test_selecting_the_current_value_is_sent_but_not_polled(self):
+        await self.client.set_source("E_ARC")
+        await self.client.set_sound_mode("ADAPTIVE")
+        # One read before and one set each, no read back
+        self.assertEqual(self.fake.calls.count("inputSelectControl"), 2)
+        self.assertEqual(self.fake.calls.count("soundModeControl"), 2)
+
+    async def test_change_that_is_confirmed_at_once_does_not_wait(self):
+        client = SoundbarClient("192.0.2.1", FakeSession(self.fake), confirm_interval=60, readback_timeout=120)
+        await asyncio.wait_for(client.set_source("D_IN"), timeout=2)
+        await asyncio.wait_for(client.set_sound_mode("GAME"), timeout=2)
+        self.assertEqual((self.fake.source, self.fake.sound_mode), ("D_IN", "GAME"))
+
+    async def test_unreadable_source_raises_the_read_error_and_is_not_ignored(self):
+        dispatch = self.fake.dispatch
+        set_sent = []
+        failed_reads = []
+
+        def unreadable_after_set(method, params):
+            if method == "inputSelectControl" and "inputSource" in params:
+                set_sent.append(True)
+            elif method == "inputSelectControl" and set_sent:
+                failed_reads.append(True)
+                raise aiohttp.ClientConnectionError("blip")
+            return dispatch(method, params)
+
+        self.fake.dispatch = unreadable_after_set
+        with self.assertRaises(SoundbarConnectionError) as ctx:
+            await self.client.set_source("D_IN")
+        # Nothing here makes the entity hide the input
+        self.assertNotIsInstance(ctx.exception, SoundbarRejectedError)
+        # It kept polling until the deadline
+        self.assertGreater(len(failed_reads), 1)
 
     async def test_ignored_is_a_kind_of_rejected(self):
         self.assertTrue(issubclass(SoundbarIgnoredError, SoundbarRejectedError))

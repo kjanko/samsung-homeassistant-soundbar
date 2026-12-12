@@ -133,7 +133,7 @@ class SoundbarClient:
         tizen_port: int = TIZEN_PORT,
         timeout: float = 5,
         confirm_interval: float = 1.0,
-        power_on_timeout: float = 5.0,
+        power_on_timeout: float = 10.0,
         readback_timeout: float = 5.0,
     ) -> None:
         self.host = host
@@ -279,17 +279,30 @@ class SoundbarClient:
 
     # ------------------ commands ------------------
     async def _confirm[T](self, read: Callable[[], Awaitable[T]], expected: T, timeout: float) -> T:
-        """Read a value every confirm interval until it equals expected or the timeout passes.
+        """Read a value, then every confirm interval, until it equals expected or the timeout passes.
 
-        Returns the last value read. The lock is only held inside each read, not while waiting.
+        Returns the last value read. A read that fails counts as "not yet": if none succeeds,
+        the last error is raised. The lock is only held inside each read, not while waiting.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
+        value: T | None = None
+        last_error: SoundbarError | None = None
         while True:
+            try:
+                value = await read()
+            except SoundbarError as err:
+                last_error = err
+            else:
+                if value == expected:
+                    return value
+            if loop.time() >= deadline:
+                break
             await asyncio.sleep(self._confirm_interval)
-            value = await read()
-            if value == expected or loop.time() >= deadline:
-                return value
+        if value is None:
+            assert last_error is not None
+            raise last_error
+        return value
 
     async def set_power(self, on: bool) -> None:
         if not on:
@@ -298,8 +311,11 @@ class SoundbarClient:
         # After a long standby a powerOn can be accepted but ignored: confirm it, and retry once
         for _ in range(2):
             await self._set("powerControl", power=POWER_ON)
-            if await self._confirm(self.get_power, True, self._power_on_timeout):
-                return
+            try:
+                if await self._confirm(self.get_power, True, self._power_on_timeout):
+                    return
+            except SoundbarError as err:
+                _LOGGER.debug("Could not read the power state of %s: %r", self.host, err)
         raise SoundbarApiError(f"{self.host} did not turn on")
 
     async def volume_up(self) -> None:
@@ -344,17 +360,24 @@ class SoundbarClient:
             await self._set("remoteKeyControl", remoteKey="MUTE")
 
     async def set_source(self, source: str) -> None:
+        before = await self.get_source()
         await self._set("inputSelectControl", inputSource=source)
-        await self._verify("inputSelectControl", source, self.get_source)
+        await self._verify("inputSelectControl", source, before, self.get_source)
 
     async def set_sound_mode(self, sound_mode: str) -> None:
+        before = await self.get_sound_mode()
         await self._set("soundModeControl", soundMode=sound_mode)
-        await self._verify("soundModeControl", sound_mode, self.get_sound_mode)
+        await self._verify("soundModeControl", sound_mode, before, self.get_sound_mode)
 
-    async def _verify(self, method: str, code: str, read: Callable[[], Awaitable[str]]) -> None:
-        """Raise SoundbarIgnoredError unless the soundbar reports code after a set."""
+    async def _verify(self, method: str, code: str, before: str, read: Callable[[], Awaitable[str]]) -> None:
+        """Raise SoundbarIgnoredError if the soundbar still reports the value from before the set.
+
+        Any other value is left alone: the change took effect, or something else changed it meanwhile.
+        """
+        if before == code:
+            return
         current = await self._confirm(read, code, self._readback_timeout)
-        if current != code:
+        if current == before:
             raise SoundbarIgnoredError(f"{method} accepted {code} but stayed on {current}")
 
     async def woofer_up(self) -> None:

@@ -63,7 +63,7 @@
       "message": "The soundbar didn't carry out the command: {error}"
     },
     "not_while_off": {
-      "message": "The soundbar is off, so it didn't change the {setting}. Turn it on first."
+      "message": "The soundbar is off, so it didn't switch to {setting}. Turn it on first."
     },
     "source_not_supported": {
       "message": "This soundbar doesn't support the {source} input, so it has been removed from the list."

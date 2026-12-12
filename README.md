@@ -81,16 +81,9 @@ The soundbar is added as one device with its model, model ID, serial number and 
 - Night mode, voice enhancement, bass boost and sound grouping aren't part of the soundbar's local API, so this integration can't control them.
 - The woofer level can be changed but not read.
 
-## Tested on HW-Q800H (2026, firmware SAT-MT8532DHWWC-0100-1042.1)
+## Tested on HW-Q800H (firmware SAT-MT8532DHWWC-0100-1042.1)
 
-Working:
-
-- Power, volume and mute
-- Inputs: eARC, ARC, HDMI 1, Optical, Bluetooth and Wi-Fi
-- Sound modes: Adaptive, Standard, Game and Surround
-- Woofer up and down
-
-HDMI 2, Movie, Clear voice, Music and DTS Virtual:X didn't take effect when tested. Movie and Clear voice were refused. HDMI 2, Music and DTS Virtual:X were accepted but didn't change anything (tested on the HDMI 1 input). Home Assistant hides all five automatically after the first time you try them.
+HDMI 2, Movie, Clear voice, Music and DTS Virtual:X didn't take effect when tested, so Home Assistant hides them after the first try.
 
 ## Troubleshooting
 
