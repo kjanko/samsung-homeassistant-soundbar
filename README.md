@@ -4,11 +4,17 @@
 
 A custom Home Assistant integration for Samsung soundbars. It talks to the soundbar directly over your local network using the soundbar's IP control API, so it works without the internet or a SmartThings account.
 
-Tested with the HW-Q990D. It should also work with other recent Samsung soundbars that have the IP control setting, such as the HW-Q930D, HW-Q800D, HW-S800D and HW-S60D.
+Tested with the HW-Q990D and the HW-Q990H. It should also work with other recent Samsung soundbars that have the IP control setting, such as the HW-Q930D, HW-Q800D, HW-S800D and HW-S60D.
 
 ## Installation
 
-### HACS (Recommended)
+### Home Assistant Marketplace (Home Assistant 2026.11 and later)
+
+1. Open the Marketplace in Home Assistant
+2. Search for "Samsung Soundbar (IP control)" and install it
+3. Restart Home Assistant
+
+### HACS (older Home Assistant versions)
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kjanko&repository=samsung-homeassistant-soundbar&category=integration)
 
