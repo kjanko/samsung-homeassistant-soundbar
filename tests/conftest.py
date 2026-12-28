@@ -34,9 +34,13 @@ def client():
     )
     for name in (
         "set_power", "set_volume", "volume_up", "volume_down", "set_muted",
-        "set_source", "set_sound_mode", "woofer_up", "woofer_down",
+        "woofer_up", "woofer_down",
     ):
         setattr(mock, name, AsyncMock())
+    # These return what the soundbar reports afterwards: normally the value asked for
+    mock.set_source = AsyncMock(side_effect=lambda code: code)
+    mock.set_sound_mode = AsyncMock(side_effect=lambda code: code)
+    mock.get_power = AsyncMock(return_value=True)
     mock._volume_control_supported = True
     mock._mute_control_supported = True
     with (

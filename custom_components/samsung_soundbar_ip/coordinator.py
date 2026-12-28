@@ -15,6 +15,7 @@ from .api import SoundbarClient, SoundbarError, SoundbarInfo, SoundbarState
 from .const import (
     CONF_SCAN_INTERVAL,
     CONF_UNSUPPORTED_SOUND_MODES,
+    CONF_UNSUPPORTED_SOURCES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     FAILURES_BEFORE_UNAVAILABLE,
@@ -66,12 +67,24 @@ class SoundbarCoordinator(DataUpdateCoordinator[SoundbarState]):
     def unsupported_sound_modes(self) -> set[str]:
         return set(self.config_entry.data.get(CONF_UNSUPPORTED_SOUND_MODES, []))
 
+    @property
+    def unsupported_sources(self) -> set[str]:
+        return set(self.config_entry.data.get(CONF_UNSUPPORTED_SOURCES, []))
+
     def mark_sound_mode_unsupported(self, code: str) -> None:
         """Remember a sound mode the soundbar refused, so it's hidden from now on."""
         modes = self.unsupported_sound_modes | {code}
         self.hass.config_entries.async_update_entry(
             self.config_entry,
             data={**self.config_entry.data, CONF_UNSUPPORTED_SOUND_MODES: sorted(modes)},
+        )
+
+    def mark_source_unsupported(self, code: str) -> None:
+        """Remember an input the soundbar refused or ignored, so it's hidden from now on."""
+        sources = self.unsupported_sources | {code}
+        self.hass.config_entries.async_update_entry(
+            self.config_entry,
+            data={**self.config_entry.data, CONF_UNSUPPORTED_SOURCES: sorted(sources)},
         )
 
     def apply(self, **changes: Any) -> None:
