@@ -27,6 +27,7 @@
     "abort": {
       "already_configured": "Device is already configured",
       "cannot_connect": "Can't reach the soundbar. Check that IP control is on in the SmartThings app.",
+      "not_soundbar": "Could not identify this device as a Samsung soundbar.",
       "reconfigure_successful": "Re-configuration was successful",
       "wrong_device": "That address belongs to a different soundbar."
     }

@@ -13,7 +13,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service_info.ssdp import SsdpServiceInfo
 
-from .api import SoundbarClient, SoundbarError, SoundbarInfo
+from .api import SoundbarClient, SoundbarError, SoundbarInfo, soundbar_model
 from .const import (
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
@@ -80,19 +80,32 @@ class SoundbarConfigFlow(ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured(updates={CONF_HOST: host})
         self._async_abort_entries_match({CONF_HOST: host})
 
-        try:
-            self._info = await self._async_get_info(host)
-        except SoundbarError:
-            # IP control is switched off in the SmartThings app
-            return self.async_abort(reason="cannot_connect")
+        # TVs also advertise IPControlServer. Only use public metadata until confirmed.
+        upnp = discovery_info.upnp
+        model = soundbar_model(upnp.get("modelName"), upnp.get("modelNumber"))
+        if not model:
+            client = SoundbarClient(host, async_get_clientsession(self.hass, verify_ssl=False))
+            device = await client.get_tizen_device()
+            model = soundbar_model(device.get("ModelNumber"), device.get("modelName"))
+        if not model:
+            return self.async_abort(reason="not_soundbar")
+
         self._host = host
-        await self.async_set_unique_id(_unique_id(self._info, host))
-        self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        self._info = SoundbarInfo(model=model, name=upnp.get("friendlyName"), udn=udn)
         self.context["title_placeholders"] = {"name": self._title()}
         return await self.async_step_confirm()
 
     async def async_step_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
+            assert self._host is not None and self._info is not None
+            discovered_udn = self._info.udn
+            try:
+                self._info = await self._async_get_info(self._host)
+            except SoundbarError:
+                return self.async_abort(reason="cannot_connect")
+            self._info.udn = self._info.udn or discovered_udn
+            await self.async_set_unique_id(_unique_id(self._info, self._host))
+            self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
             return self.async_create_entry(title=self._title(), data={CONF_HOST: self._host})
         return self.async_show_form(
             step_id="confirm",

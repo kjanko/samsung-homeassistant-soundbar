@@ -83,6 +83,14 @@ class SoundbarInfo:
     firmware: str | None = None
 
 
+def soundbar_model(*values: Any) -> str | None:
+    """Both TVs and soundbars report Samsung SmartTV, so check the model instead."""
+    for value in values:
+        if isinstance(value, str) and value.strip().upper().startswith("HW-"):
+            return value.strip()
+    return None
+
+
 def _as_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.lower() in ("true", "on", "1")
@@ -237,25 +245,28 @@ class SoundbarClient:
                 info = parse_upnp_description(await resp.text())
         except (TimeoutError, aiohttp.ClientError, ElementTree.ParseError) as err:
             _LOGGER.debug("No UPnP description from %s: %r", self.host, err)
-        info.firmware = await self._get_firmware()
+        device = await self.get_tizen_device()
+        info.firmware = device.get("firmwareVersion") or None
+        info.model = soundbar_model(info.model, device.get("ModelNumber"), device.get("modelName")) or info.model
         info.identifier = await self.get_identifier()
         if info.model is None and info.identifier:
             # "22_AV_HW-Q990D" -> "HW-Q990D"
             info.model = info.identifier.rsplit("_", 1)[-1]
         return info
 
-    async def _get_firmware(self) -> str | None:
+    async def get_tizen_device(self) -> dict[str, Any]:
+        """Read public device metadata without requesting IP control access."""
         try:
             async with self._session.get(self._tizen_url, timeout=self._timeout) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
         except (TimeoutError, aiohttp.ClientError, ValueError) as err:
             _LOGGER.debug("No Tizen device info from %s: %r", self.host, err)
-            return None
+            return {}
         device = data.get("device") if isinstance(data, dict) else None
         if not isinstance(device, dict):
-            return None
-        return device.get("firmwareVersion") or None
+            return {}
+        return device
 
     # ------------------ commands ------------------
     async def set_power(self, on: bool) -> None:
