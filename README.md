@@ -4,7 +4,7 @@
 
 A custom Home Assistant integration for Samsung soundbars. It talks to the soundbar directly over your local network using the soundbar's IP control API, so it works without the internet or a SmartThings account.
 
-Tested with the HW-Q990D and the HW-Q990H. It should also work with other recent Samsung soundbars that have the IP control setting, such as the HW-Q930D, HW-Q800D, HW-S800D and HW-S60D.
+Tested with the HW-Q990D, the HW-Q990H and the HW-Q800H. It should also work with other recent Samsung soundbars that have the IP control setting, such as the HW-Q930D, HW-Q800D, HW-S800D and HW-S60D.
 
 ## Installation
 
@@ -52,7 +52,7 @@ Restart Home Assistant.
 | Input | eARC, ARC, HDMI 1, HDMI 2, Optical, Bluetooth, Wi-Fi |
 | Sound mode | Adaptive, Standard, Surround, Game, Movie, Music, Clear voice, DTS Virtual:X |
 
-Volume, mute, input and sound mode changes appear in Home Assistant as soon as the command is sent. Changes made with the soundbar's remote, its buttons or through the TV appear at the next poll.
+Volume and mute changes appear in Home Assistant as soon as the command is sent; input and sound mode changes appear once the soundbar reports them. Changes made with the soundbar's remote, its buttons or through the TV appear at the next poll.
 
 ### Sensor
 
@@ -74,7 +74,9 @@ The soundbar is added as one device with its model, model ID, serial number and 
 
 ## Behaviour
 
-- Available sound modes differ between models. If the soundbar refuses a sound mode, Home Assistant shows an error saying so and removes that mode from the list for good.
+- Available sound modes and inputs differ between models. If the soundbar refuses a sound mode or input, or says yes but stays on the old one, Home Assistant shows an error saying so and removes it from the list for good (remove and re-add the integration to get it back). This only happens while the soundbar is on, since a soundbar that is off may ignore everything. On the HW-Q800H, HDMI 2, Movie, Clear voice, Music and DTS Virtual:X didn't take effect when tested, so they're removed after the first try.
+- If an input or sound mode is sent but can't be read back, Home Assistant says so and keeps it in the list.
+- Turning on is confirmed by reading the power state back. If the soundbar ignores the first request (this can happen after a long standby), the integration sends it once more and shows an error if the soundbar still doesn't turn on. Turning it off in the meantime cancels this, along with any commands still waiting their turn.
 - If the soundbar doesn't carry out a command, Home Assistant shows an error with the reason.
 - When the soundbar is off, the media player shows **off**, and volume, input and sound mode are empty until it's turned on.
 - If the soundbar doesn't answer, the entities keep their last state for two polls and become **unavailable** from the third.
